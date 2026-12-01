@@ -33,7 +33,9 @@ Utilisation :
      - pentes automatiques : ajustement affine par morceaux (continu) de log10(PSD) en fonction de log10(f)
        sur [f min, f max] (0,1-10 Hz par défaut), après regroupement en intervalles réguliers en log(f) pour
        ne pas surpondérer les hautes fréquences. Nombre de ruptures fixé (1 à 3) ou choisi par critère BIC ;
-     - pentes manuelles : cocher « pente manuelle » puis cliquer deux points sur le panneau log-log.
+     - pentes manuelles : cocher « pente manuelle » puis cliquer deux points sur le panneau log-log ;
+     - polarisation ⊥ B sous chaque PSD (même méthode que speasy_training_v2) : +1 droite (sens des électrons),
+       -1 gauche (sens des ions) ; colorée là où le degré de polarisation dépasse le seuil réglable.
   5. Notes et catégories (en haut) : texte libre sur l'évènement, et étiquettes créées à la volée
      (« KH/flanc aube » crée un sous-dossier « flanc aube » dans « KH » ; un évènement peut en avoir plusieurs).
   6. « Sauver dans le projet » écrit tout l'état de l'écran dans data/JSONS/<dates>.json (un fichier par
@@ -61,6 +63,7 @@ from datetime import datetime
 from pathlib import Path
 
 import numpy as np
+from scipy.ndimage import uniform_filter1d
 from scipy.optimize import minimize
 from scipy.stats import chi2
 
@@ -179,6 +182,68 @@ def charger(deb, fin, facteur, force):
     return cle
 
 
+SEUIL_POLA = 0.9   # degré de polarisation au-dessus duquel la polarisation est colorée
+
+
+def spectres_perp(t, B):
+    """
+    Matrice spectrale dans le plan perpendiculaire au champ moyen, avec exactement le prétraitement de
+    tr.calcul_psd (detrending d'ordre 2, repère n1 = n3 x Y_MSO, n2 = n3 x n1, n3 // <B>, FFT rectangulaire)
+    et la polarisation de speasy_training_v2.psd_mag : P1, P2, C12 = Re S12, Q12 = Im S12 lissés sur 3 bins,
+    où S12 = F1 conj(F2). Bin 0 : NaN.
+    """
+    N = len(B)
+    dt = np.median(np.diff(t).astype("timedelta64[ns]").astype(float)) * 1e-9 if N > 1 else 0
+    fs = 1.0 / dt if dt > 0 else tr.FS_DEFAULT
+    x = np.linspace(-1, 1, N)
+    B_det = np.column_stack([B[:, k] - np.polyval(np.polyfit(x, B[:, k], 2), x) for k in range(3)])
+    n3 = B.mean(axis=0)
+    n3 /= np.linalg.norm(n3)
+    n1 = np.cross(n3, [0.0, 1.0, 0.0])
+    n1 /= np.linalg.norm(n1)
+    n2 = np.cross(n3, n1)
+    n2 /= np.linalg.norm(n2)
+    F1, F2 = np.fft.rfft(B_det @ n1), np.fft.rfft(B_det @ n2)
+    k = 2.0 / (fs * N)
+    P1, P2, S12 = k * np.abs(F1) ** 2, k * np.abs(F2) ** 2, k * F1 * np.conj(F2)
+    if N % 2 == 0:
+        P1[-1] /= 2
+        P2[-1] /= 2
+        S12[-1] /= 2
+
+    def lisse(v):
+        return np.r_[np.nan, uniform_filter1d(v[1:], size=3)]
+    return dict(P1=lisse(P1), P2=lisse(P2), C12=lisse(S12.real), Q12=lisse(S12.imag))
+
+
+def lisser_lin(f, v, largeur_dec):
+    """Moyenne glissante (valeurs linéaires) sur une largeur constante en décades ; bin 0 inchangé."""
+    if not largeur_dec or largeur_dec <= 0:
+        return v
+    x = np.log10(f[1:])
+    cs = np.r_[0.0, np.cumsum(v[1:])]
+    lo = np.searchsorted(x, x - largeur_dec / 2, side="left")
+    hi = np.searchsorted(x, x + largeur_dec / 2, side="right")
+    return np.r_[v[0], (cs[hi] - cs[lo]) / (hi - lo)]
+
+
+def polarisation(r, lissage=0):
+    """
+    Polarisation dans le plan perpendiculaire, comme speasy_training_v2 :
+      pola = 2 Q12 / (P1 + P2) : +1 droite (sens de giration des électrons), -1 gauche (sens des ions) ;
+      degré = sqrt(1 - 4 det(S) / tr(S)^2) : ~1 pour une onde cohérente, plus faible pour du bruit.
+    Le curseur de lissage moyenne en plus la matrice spectrale sur une largeur en décades (plus de degrés de
+    liberté : le degré de polarisation du bruit baisse).
+    """
+    f = r["f"]
+    P1, P2, C12, Q12 = (lisser_lin(f, r[c], lissage) for c in ("P1", "P2", "C12", "Q12"))
+    trace_ = P1 + P2
+    with np.errstate(invalid="ignore", divide="ignore"):
+        pola = 2 * Q12 / trace_
+        degre = np.sqrt(np.clip(1 - 4 * (P1 * P2 - C12 ** 2 - Q12 ** 2) / trace_ ** 2, 0, 1))
+    return pola, degre
+
+
 def psd(cle, sel=None):
     """PSD de toute la fenêtre (sel=None) ou d'une sélection [début, fin] ; résultat mis en cache."""
     k = (cle, tuple(sel) if sel else None)
@@ -187,7 +252,9 @@ def psd(cle, sel=None):
         a, b = (parse_date(sel[0]), parse_date(sel[1])) if sel else (d["wd"], d["wf"])
         m = (d["t"] >= np.datetime64(a)) & (d["t"] <= np.datetime64(b))
         try:
-            CACHE_PSD[k] = tr.calcul_psd(d["t"][m], d["B"][m])
+            r = dict(tr.calcul_psd(d["t"][m], d["B"][m]))
+            r.update(spectres_perp(d["t"][m], d["B"][m]))
+            CACHE_PSD[k] = r
         except tr.DonneesInsuffisantes as exc:
             CACHE_PSD[k] = str(exc)
         while len(CACHE_PSD) > 30:
@@ -494,21 +561,7 @@ def tracer_psd_panneau(fig, r, row, col, log_x, legende, lissage, ions):
     if log_x:  # bins atténués par le detrending
         fig.add_shape(type="rect", xref=xd, yref=f"{yd} domain", x0=f[1], x1=2 * f[1], y0=0, y1=1,
                       fillcolor="rgba(0,0,0,0.08)", line_width=0, layer="below")
-    for ion in ions:
-        A, q = IONS_DISPO[ion]
-        fc = tr.cyclo(A, r["B_moy"], q)
-        if not f_min < fc < f_max:
-            continue
-        coul = COULEURS_IONS[ion]
-        fig.add_shape(type="rect", xref=xd, yref=f"{yd} domain",
-                      x0=tr.cyclo(A, r["B_moy"] - r["B_std"], q), x1=tr.cyclo(A, r["B_moy"] + r["B_std"], q),
-                      y0=0, y1=1, fillcolor=coul, opacity=0.15, line_width=0, layer="below")
-        fig.add_shape(type="line", xref=xd, yref=f"{yd} domain", x0=fc, x1=fc, y0=0, y1=1,
-                      line=dict(color=coul, dash="dash", width=1.2))
-        # Les annotations sur un axe log se placent en log10(x)
-        fig.add_annotation(x=np.log10(fc) if log_x else fc, y=1, xref=xd, yref=f"{yd} domain",
-                           text=f"{ion} : {fc:.3g} Hz", textangle=-90, showarrow=False,
-                           xanchor="right", yanchor="top", font=dict(size=10, color=coul))
+    tracer_raies(fig, r, row, col, log_x, ions, etiquettes=True)
 
     if log_x:
         # Barre d'IC à 95 % (lissage sur 3 bins, fenêtre rectangulaire : 6 ddl), comme traitement.py
@@ -533,6 +586,67 @@ def tracer_psd_panneau(fig, r, row, col, log_x, legende, lissage, ions):
         fig.update_xaxes(range=[0, tr.ZOOM_LIN], row=row, col=col)
     fig.update_yaxes(type="log", title_text="PSD [nT²/Hz]", exponentformat="power", row=row, col=col)
     fig.update_xaxes(title_text="Fréquence [Hz]", row=row, col=col)
+
+
+def tracer_raies(fig, r, row, col, log_x, ions, etiquettes):
+    """Fréquences cyclotron (pointillés) et bandes <|B|> ± écart-type des ions choisis."""
+    f = r["f"]
+    f_min, f_max = (f[1], f[-1]) if log_x else (0, tr.ZOOM_LIN)
+    xd, yd = refs(fig, row, col)
+    for ion in ions:
+        A, q = IONS_DISPO[ion]
+        fc = tr.cyclo(A, r["B_moy"], q)
+        if not f_min < fc < f_max:
+            continue
+        coul = COULEURS_IONS[ion]
+        fig.add_shape(type="rect", xref=xd, yref=f"{yd} domain",
+                      x0=tr.cyclo(A, r["B_moy"] - r["B_std"], q), x1=tr.cyclo(A, r["B_moy"] + r["B_std"], q),
+                      y0=0, y1=1, fillcolor=coul, opacity=0.15, line_width=0, layer="below")
+        fig.add_shape(type="line", xref=xd, yref=f"{yd} domain", x0=fc, x1=fc, y0=0, y1=1,
+                      line=dict(color=coul, dash="dash", width=1.2))
+        if etiquettes:  # les annotations sur un axe log se placent en log10(x)
+            fig.add_annotation(x=np.log10(fc) if log_x else fc, y=1, xref=xd, yref=f"{yd} domain",
+                               text=f"{ion} : {fc:.3g} Hz", textangle=-90, showarrow=False,
+                               xanchor="right", yanchor="top", font=dict(size=10, color=coul))
+
+
+def tracer_pola_panneau(fig, r, row, col, log_x, legende, lissage, ions, seuil, axe_psd):
+    """
+    Polarisation ⊥ B en fonction de la fréquence, sous une PSD dont elle partage l'axe des fréquences (axe_psd) :
+    points colorés (rouge = droite, bleu = gauche) là où le degré de polarisation ≥ seuil, degré en gris.
+    """
+    f = r["f"]
+    m = np.arange(1, len(f)) if log_x else np.flatnonzero((f > 0) & (f <= tr.ZOOM_LIN))
+    pola, degre = polarisation(r, lissage)
+    survol = "f = %{x:.4g} Hz<br>polarisation = %{y:.2f}<br>degré = %{customdata[0]:.2f}<extra></extra>"
+    # degré de polarisation : pointillé foncé (0 = bruit, 1 = onde cohérente)
+    fig.add_trace(go.Scatter(x=f[m], y=degre[m], mode="lines", name="degré de polarisation (0 → 1)",
+                             legendgroup="deg", showlegend=legende, line=dict(color="#555", width=1.1, dash="dot"),
+                             hovertemplate="f = %{x:.4g} Hz<br>degré = %{y:.2f}<extra></extra>"), row=row, col=col)
+    # polarisation : petits points gris sous le seuil (peu fiables), points colorés au-dessus
+    bas, ok = m[degre[m] < seuil], m[degre[m] >= seuil]
+    fig.add_trace(go.Scatter(x=f[bas], y=pola[bas], mode="markers", legendgroup="pola_bas", showlegend=legende,
+                             name=f"polarisation, degré < {seuil:g} (peu fiable)",
+                             marker=dict(size=3, color="#c9c9c9"), customdata=np.column_stack([degre[bas]]),
+                             hovertemplate=survol), row=row, col=col)
+    fig.add_trace(go.Scatter(x=f[ok], y=pola[ok], mode="markers", legendgroup="pola", showlegend=legende,
+                             name=f"polarisation, degré ≥ {seuil:g}",
+                             marker=dict(size=6 if log_x else 7, color=pola[ok], colorscale="RdBu_r", cmin=-1,
+                                         cmax=1, line=dict(width=0.5, color="#444")),
+                             customdata=np.column_stack([degre[ok]]), hovertemplate=survol), row=row, col=col)
+    xd0, _ = refs(fig, row, col)
+    for y, texte, coul in ((0.97, "droite (sens des électrons)", "#b2182b"), (-0.97, "gauche (sens des ions)", "#2166ac")):
+        fig.add_annotation(x=0.005, y=y, xref=f"{xd0} domain", yref=refs(fig, row, col)[1], text=texte,
+                           showarrow=False, xanchor="left", yanchor="top" if y > 0 else "bottom",
+                           font=dict(size=10, color=coul), bgcolor="rgba(255,255,255,0.7)")
+    xd, yd = refs(fig, row, col)
+    fig.add_shape(type="line", xref=f"{xd} domain", yref=yd, x0=0, x1=1, y0=0, y1=0,
+                  line=dict(color="black", dash="dot", width=0.8))
+    tracer_raies(fig, r, row, col, log_x, ions, etiquettes=False)
+    fig.update_yaxes(range=[-1.08, 1.08], tickvals=[-1, -0.5, 0, 0.5, 1], title_text="polar. ⊥<br>(+1 dr., −1 g.)",
+                     title_font_size=11, row=row, col=col)
+    fig.update_xaxes(type="log" if log_x else "linear", matches=axe_psd, title_text="Fréquence [Hz]",
+                     row=row, col=col)
 
 
 def tracer_ajustement(fig, ajust, comp, row, col, legende):
@@ -591,7 +705,7 @@ def titre_psd(d, sel, cible):
 def construire_psd(cle, sel, cible, reglages, pentes, attente):
     """Figure de PSD + résumé des pentes pour la fenêtre (cible "fen") ou la sélection (cible "sel")."""
     horizontal = cible == "sel"
-    height = 500 if horizontal else 620
+    height = 680 if horizontal else 860
     if not cle or cle not in MEMOIRE:
         return fig_vide("Choisir un intervalle puis « Charger »", height), ""
     if cible == "sel" and not sel:
@@ -603,18 +717,26 @@ def construire_psd(cle, sel, cible, reglages, pentes, attente):
 
     sous_titres = [f"⟨|B|⟩ = {r['B_moy']:.1f} ± {r['B_std']:.1f} nT, fs = {r['fs']:.1f} Hz, N = {r['N']}",
                    f"zoom linéaire, Δf = {1e3 * r['f'][1]:.2f} mHz"]
+    # Sous chaque PSD, la polarisation ⊥ B sur le même axe des fréquences
     if horizontal:
-        fig = make_subplots(rows=1, cols=2, subplot_titles=sous_titres, horizontal_spacing=0.08,
-                            column_widths=[0.62, 0.38])
-        pos = [(1, 1), (1, 2)]
+        fig = make_subplots(rows=2, cols=2, subplot_titles=sous_titres + ["", ""], horizontal_spacing=0.08,
+                            vertical_spacing=0.06, column_widths=[0.62, 0.38], row_heights=[0.66, 0.34])
+        pos, pos_pola = [(1, 1), (1, 2)], [(2, 1), (2, 2)]
     else:
-        fig = make_subplots(rows=2, cols=1, subplot_titles=sous_titres, vertical_spacing=0.17,
-                            row_heights=[0.6, 0.4])
-        pos = [(1, 1), (2, 1)]
+        fig = make_subplots(rows=3, cols=1, subplot_titles=[sous_titres[0], "", sous_titres[1]],
+                            vertical_spacing=0.065, row_heights=[0.44, 0.2, 0.36])
+        pos, pos_pola = [(1, 1), (3, 1)], [(2, 1)]
     lissage = fmt_num(reglages.get("lissage"), 0)
     ions = ions_choisis(reglages)
+    seuil = fmt_num(reglages.get("seuil_pola"), SEUIL_POLA)
     tracer_psd_panneau(fig, r, *pos[0], log_x=True, legende=True, lissage=lissage, ions=ions)
     tracer_psd_panneau(fig, r, *pos[1], log_x=False, legende=False, lissage=lissage, ions=ions)
+    for (rp, cp), (rq, cq), log_x in zip(pos, pos_pola, (True, False)):
+        tracer_pola_panneau(fig, r, rq, cq, log_x=log_x, legende=log_x, lissage=lissage, ions=ions, seuil=seuil,
+                            axe_psd=refs(fig, rp, cp)[0])
+        fig.update_xaxes(title_text=None, showticklabels=False, row=rp, col=cp)
+        if not horizontal:   # le titre d'axe chevaucherait le sous-titre du zoom linéaire juste dessous
+            fig.update_xaxes(title_text=None, row=rq, col=cq)
 
     # Pentes automatiques
     resume = []
@@ -652,7 +774,7 @@ def construire_psd(cle, sel, cible, reglages, pentes, attente):
     fig.update_layout(title=dict(text=titre, font_size=13), height=height, template="plotly_white",
                       margin=dict(l=65, r=15, t=70, b=45), hovermode="closest",
                       uirevision=f"{cle}|{sel if cible == 'sel' else ''}",
-                      legend=dict(orientation="h", x=0, y=-0.13 if horizontal else -0.08, font_size=11))
+                      legend=dict(orientation="h", x=0, y=-0.1 if horizontal else -0.07, font_size=11))
     return fig, resume
 
 
@@ -1141,6 +1263,9 @@ def mise_en_page():
             html.Div(dcc.Slider(id="lissage", min=0, max=0.5, step=0.01, value=0,
                                 marks={0: "aucun", 0.1: "0,1", 0.2: "0,2", 0.3: "0,3", 0.4: "0,4", 0.5: "0,5"},
                                 tooltip={"placement": "bottom"}), style={"width": "280px"}),
+        html.Label("polarisation colorée si degré ≥"),
+        dcc.Input(id="seuil-pola", type="number", value=SEUIL_POLA, min=0, max=1, step=0.05, debounce=True,
+                  style=STYLE_PETIT),
         ]),
         html.Div(style=STYLE_CADRE, children=[
             html.Label("pentes auto"),
@@ -1194,7 +1319,7 @@ def mise_en_page():
             html.Button("PSD de l'évènement seul", id="btn-evt", style=STYLE_BOUTON | {"background": "#ffe2c6"}),
             html.Span(id="statut-sel", style={"fontSize": "13px"}),
         ]),
-        dcc.Loading(dcc.Graph(id="fig-psd-sel", figure=fig_vide("Aucune zone sélectionnée", 500),
+        dcc.Loading(dcc.Graph(id="fig-psd-sel", figure=fig_vide("Aucune zone sélectionnée", 680),
                               config=CONFIG_FIG), type="dot"),
         html.Div(id="resume-sel", style=STYLE_RESUME),
 
@@ -1405,26 +1530,28 @@ def surligner_selection(sel, cle):
     return patch
 
 
-ENTREES_REGLAGES = [Input("ions", "value"), Input("lissage", "value"), Input("ajustement", "value"),
+ENTREES_REGLAGES = [Input("seuil-pola", "value"), Input("ions", "value"), Input("lissage", "value"),
+                    Input("ajustement", "value"),
                     Input("composante", "value"), Input("fmin", "value"), Input("fmax", "value"),
                     Input("pentes-man", "data"), Input("pente-attente", "data")]
 
 
-def reglages_dict(ions, lissage, ajustement, composante, fmin, fmax):
-    return dict(ions=ions, lissage=lissage, ajustement=ajustement, composante=composante, fmin=fmin, fmax=fmax)
+def reglages_dict(ions, lissage, ajustement, composante, fmin, fmax, seuil_pola=SEUIL_POLA):
+    return dict(ions=ions, lissage=lissage, ajustement=ajustement, composante=composante, fmin=fmin, fmax=fmax,
+                seuil_pola=seuil_pola)
 
 
 @app.callback(Output("fig-psd-fen", "figure"), Output("resume-fen", "children"),
               Input("cle", "data"), *ENTREES_REGLAGES, prevent_initial_call=True)
-def psd_fenetre(cle, ions, lissage, ajustement, composante, fmin, fmax, pentes, attente):
-    return construire_psd(cle, None, "fen", reglages_dict(ions, lissage, ajustement, composante, fmin, fmax),
+def psd_fenetre(cle, seuil, ions, lissage, ajustement, composante, fmin, fmax, pentes, attente):
+    return construire_psd(cle, None, "fen", reglages_dict(ions, lissage, ajustement, composante, fmin, fmax, seuil),
                           pentes, attente)
 
 
 @app.callback(Output("fig-psd-sel", "figure"), Output("resume-sel", "children"),
               Input("selection", "data"), *ENTREES_REGLAGES, State("cle", "data"), prevent_initial_call=True)
-def psd_selection(sel, ions, lissage, ajustement, composante, fmin, fmax, pentes, attente, cle):
-    return construire_psd(cle, sel, "sel", reglages_dict(ions, lissage, ajustement, composante, fmin, fmax),
+def psd_selection(sel, seuil, ions, lissage, ajustement, composante, fmin, fmax, pentes, attente, cle):
+    return construire_psd(cle, sel, "sel", reglages_dict(ions, lissage, ajustement, composante, fmin, fmax, seuil),
                           pentes, attente)
 
 
@@ -1491,6 +1618,14 @@ def resultats_psd(cle, sel, cible, reglages, pentes):
                   B_moy_nT=arrondi(r["B_moy"]), B_std_nT=arrondi(r["B_std"]),
                   frequences_cyclotron_Hz={ion: arrondi(tr.cyclo(IONS_DISPO[ion][0], r["B_moy"], IONS_DISPO[ion][1]))
                                            for ion in ions_choisis(reglages)})
+    pola, degre = polarisation(r, fmt_num(reglages.get("lissage"), 0))
+    sortie["polarisation_aux_raies"] = {}
+    for ion in ions_choisis(reglages):
+        fc = tr.cyclo(IONS_DISPO[ion][0], r["B_moy"], IONS_DISPO[ion][1])
+        if r["f"][1] < fc < r["f"][-1]:
+            sortie["polarisation_aux_raies"][ion] = dict(
+                f_Hz=arrondi(fc), polarisation=arrondi(np.interp(fc, r["f"][1:], pola[1:]), 3),
+                degre=arrondi(np.interp(fc, r["f"][1:], degre[1:]), 3))
     mode = reglages.get("ajustement") or "aucun"
     auto = {}
     if mode != "aucun":
@@ -1525,11 +1660,12 @@ ETATS_CONFIG = [State("cle", "data"), State("debut", "value"), State("fin", "val
                 State("ajustement", "value"), State("composante", "value"), State("fmin", "value"),
                 State("fmax", "value"), State("mode-manuel", "value"), State("pentes-man", "data"),
                 State("pente-attente", "data"), State("auto-y", "value"), State("notes", "value"),
-                State("categories", "value")]
+                State("categories", "value"), State("seuil-pola", "value")]
 
 
 def construire_config(cle, debut, fin, facteur, choix_evt, force, sel, vue, ions, lissage, ajustement,
-                      composante, fmin, fmax, mode_manuel, pentes, attente, auto_y, notes, categories):
+                      composante, fmin, fmax, mode_manuel, pentes, attente, auto_y, notes, categories,
+                      seuil_pola=SEUIL_POLA):
     """
     Configuration JSON complète :
       - réglages (relus à l'ouverture) : intervalle, zoom, sélection, réglages PSD, pentes manuelles,
@@ -1538,7 +1674,7 @@ def construire_config(cle, debut, fin, facteur, choix_evt, force, sel, vue, ions
         cyclotron, pentes automatiques avec ruptures et écarts-types, pentes manuelles avec leur valeur).
         Cette partie sert de trace ; à l'ouverture, les résultats sont recalculés à partir des réglages.
     """
-    reglages = reglages_dict(ions, lissage, ajustement, composante, fmin, fmax)
+    reglages = reglages_dict(ions, lissage, ajustement, composante, fmin, fmax, seuil_pola)
     charge = cle in MEMOIRE
     if charge:  # intervalle réellement affiché, même si les champs ont été modifiés depuis
         d = MEMOIRE[cle]
@@ -1743,7 +1879,7 @@ def sonder_jsons(_, ancienne):
 @app.callback(Output("etiquettes-choisies", "data"), Input({"type": "puce", "cat": ALL}, "n_clicks"),
               State("etiquettes-choisies", "data"), prevent_initial_call=True)
 def choisir_etiquette(_, choisies):
-    if not ctx.triggered_id or not any(t["value"] for t in ctx.triggered):
+    if not vrai_clic():
         return no_update
     c = ctx.triggered_id["cat"]
     choisies = list(choisies or [])
@@ -1792,10 +1928,24 @@ def naviguer(_p, _s, mode, filtre, choisies, courant):
     return ouvrir(noms[i])
 
 
+def vrai_clic():
+    """
+    Vrai clic sur un élément de l'explorateur, et pas simple redessin (les éléments recréés ont n_clicks = 0).
+    Avec les identifiants à motif (ALL), Dash ne transmet pas toujours la valeur dans ctx.triggered (None) :
+    on lit donc le nombre de clics de l'élément déclencheur dans ctx.inputs_list.
+    """
+    if not isinstance(ctx.triggered_id, dict):
+        return False
+    for entree in ctx.inputs_list[0] if ctx.inputs_list else []:
+        if entree.get("id") == ctx.triggered_id:
+            return bool(entree.get("value"))
+    return False
+
+
 @app.callback(Output("dossiers-fermes", "data"), Input({"type": "dossier", "chemin": ALL}, "n_clicks"),
               State("dossiers-fermes", "data"), prevent_initial_call=True)
 def ouvrir_fermer(clics, fermes):
-    if not ctx.triggered_id or not any(t["value"] for t in ctx.triggered):
+    if not vrai_clic():
         return no_update   # arbre redessiné, pas un clic
     ch = ctx.triggered_id["chemin"]
     fermes = set(fermes or [])
@@ -1819,7 +1969,7 @@ def ouvrir(nom):
               Input({"type": "fichier", "nom": ALL, "dossier": ALL}, "n_clicks"), prevent_initial_call=True)
 def ouvrir_fichier(clics):
     """Clic sur un évènement de l'explorateur : ouvre son JSON."""
-    if not ctx.triggered_id or not any(t["value"] for t in ctx.triggered):
+    if not vrai_clic():
         return no_update, no_update, no_update
     return ouvrir(ctx.triggered_id["nom"])
 
@@ -1847,12 +1997,12 @@ def importer(contenu, nom_fichier_):
               Output("mode-manuel", "value"), Output("force", "value"), Output("auto-y", "value"),
               Output("notes", "value"), Output("categories", "value"), Output("choix-evt", "value"),
               Output("config-importee", "data"), Output("statut", "children", allow_duplicate=True),
-              Output("categories", "options", allow_duplicate=True),
+              Output("categories", "options", allow_duplicate=True), Output("seuil-pola", "value"),
               Input("config-brute", "data"), prevent_initial_call=True)
 def appliquer_config(config):
     """Remet l'écran dans l'état d'un JSON (explorateur ou import), puis déclenche le chargement des données."""
     if not config:
-        return (no_update,) * 18
+        return (no_update,) * 19
     try:
         if "_erreur" in config:
             raise ValueError(config["_erreur"])
@@ -1860,7 +2010,7 @@ def appliquer_config(config):
             raise ValueError("ce n'est pas une configuration de webapp.py")
         parse_date(config["debut"]), parse_date(config["fin"])
     except ValueError as exc:
-        return (no_update,) * 16 + (html.Span(str(exc), style={"color": "firebrick"}), no_update)
+        return (no_update,) * 16 + (html.Span(str(exc), style={"color": "firebrick"}),) + (no_update,) * 2
     p = config.get("psd") or {}
     config["_import"] = datetime.now().isoformat()  # force le rechargement même pour le même fichier
     ions = p.get("ions")
@@ -1872,7 +2022,7 @@ def appliquer_config(config):
             [] if config.get("echelle_B_auto") is False else ["on"],
             config.get("notes") or "", config.get("categories") or [], None,
             config, f"Ouverture de {config.get('_source', 'la configuration')}…",
-            options_categories(config.get("categories") or []))
+            options_categories(config.get("categories") or []), p.get("seuil_pola", SEUIL_POLA))
 
 
 if __name__ == "__main__":
