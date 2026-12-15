@@ -1,0 +1,233 @@
+{
+  "version": 4,
+  "application": "webapp.py (KH-EA-3A)",
+  "sauvegarde": "2026-12-15 15:16:03",
+  "evenement_events_py": {
+    "groupe": "Gershman_A1",
+    "indice": 6,
+    "debut": "2012-02-01 09:23",
+    "fin": "2012-02-01 09:29"
+  },
+  "debut": "2012-02-01 09:23:00",
+  "fin": "2012-02-01 09:29:00",
+  "facteur": 2.0,
+  "notes": "oscillations très marquées\naucune corrélation entre fréquences de KH et Na+ ou cassure en lien avec H+",
+  "categories": [
+    "cassureHe",
+    "dents de scie",
+    "rapport"
+  ],
+  "fenetre": [
+    "2012-02-01 09:20:00",
+    "2012-02-01 09:32:00"
+  ],
+  "retelecharger_amda": true,
+  "vue": [
+    "2012-02-01 09:20:00",
+    "2012-02-01 09:32:00"
+  ],
+  "echelle_B_auto": true,
+  "selection": [
+    "2012-02-01 09:23:00.000",
+    "2012-02-01 09:28:20.000"
+  ],
+  "psd": {
+    "ions": [
+      "H+",
+      "Na+",
+      "He+"
+    ],
+    "lissage": 0.05,
+    "ajustement": "1",
+    "composante": "both",
+    "fmin": 0.1,
+    "fmax": 10,
+    "seuil_pola": 0.9,
+    "mode_pente_manuelle": false
+  },
+  "pentes_manuelles": [],
+  "pente_en_cours": null,
+  "resultats": {
+    "notes_donnees": [
+      "14399 échantillons"
+    ],
+    "psd_fenetre": {
+      "titre": "PSD de la fenêtre ×2 (09:20:00 → 09:32:00)",
+      "intervalle": [
+        "2012-02-01 09:20:00",
+        "2012-02-01 09:32:00"
+      ],
+      "N": 14399,
+      "fs_Hz": 20.0,
+      "delta_f_Hz": 0.00138899,
+      "B_moy_nT": 112.008,
+      "B_std_nT": 20.119,
+      "frequences_cyclotron_Hz": {
+        "H+": 1.70758,
+        "Na+": 0.0742424,
+        "He+": 0.426894
+      },
+      "polarisation_aux_raies": {
+        "H+": {
+          "f_Hz": 1.70758,
+          "polarisation": -0.00509,
+          "degre": 0.269
+        },
+        "Na+": {
+          "f_Hz": 0.0742424,
+          "polarisation": -0.0669,
+          "degre": 0.678
+        },
+        "He+": {
+          "f_Hz": 0.426894,
+          "polarisation": -0.131,
+          "degre": 0.552
+        }
+      },
+      "pentes_auto": {
+        "P⊥": {
+          "plage_Hz": [
+            0.1,
+            10.0
+          ],
+          "mode": "1",
+          "nb_ruptures": 1,
+          "choix_nb_ruptures": "imposé",
+          "ruptures_Hz": [
+            0.497323
+          ],
+          "segments": [
+            {
+              "f_debut_Hz": 0.100007,
+              "f_fin_Hz": 0.497323,
+              "pente": -1.3,
+              "ecart_type": 0.0769
+            },
+            {
+              "f_debut_Hz": 0.497323,
+              "f_fin_Hz": 9.99931,
+              "pente": -2.362,
+              "ecart_type": 0.0361
+            }
+          ]
+        },
+        "P∥": {
+          "plage_Hz": [
+            0.1,
+            10.0
+          ],
+          "mode": "1",
+          "nb_ruptures": 1,
+          "choix_nb_ruptures": "imposé",
+          "ruptures_Hz": [
+            1.04451
+          ],
+          "segments": [
+            {
+              "f_debut_Hz": 0.100007,
+              "f_fin_Hz": 1.04451,
+              "pente": -1.589,
+              "ecart_type": 0.0574
+            },
+            {
+              "f_debut_Hz": 1.04451,
+              "f_fin_Hz": 9.99931,
+              "pente": -2.445,
+              "ecart_type": 0.06
+            }
+          ]
+        }
+      },
+      "pentes_manuelles": []
+    },
+    "psd_selection": {
+      "titre": "PSD sélection : 2012-02-01 09:23:00 → 09:28:20 UTC (320.0 s)",
+      "intervalle": [
+        "2012-02-01 09:23:00.000",
+        "2012-02-01 09:28:20.000"
+      ],
+      "N": 6400,
+      "fs_Hz": 20.0,
+      "delta_f_Hz": 0.003125,
+      "B_moy_nT": 113.288,
+      "B_std_nT": 12.5571,
+      "frequences_cyclotron_Hz": {
+        "H+": 1.72709,
+        "Na+": 0.0750908,
+        "He+": 0.431772
+      },
+      "polarisation_aux_raies": {
+        "H+": {
+          "f_Hz": 1.72709,
+          "polarisation": 0.0416,
+          "degre": 0.567
+        },
+        "Na+": {
+          "f_Hz": 0.0750908,
+          "polarisation": 0.103,
+          "degre": 0.544
+        },
+        "He+": {
+          "f_Hz": 0.431772,
+          "polarisation": -0.165,
+          "degre": 0.558
+        }
+      },
+      "pentes_auto": {
+        "P⊥": {
+          "plage_Hz": [
+            0.1,
+            10.0
+          ],
+          "mode": "1",
+          "nb_ruptures": 1,
+          "choix_nb_ruptures": "imposé",
+          "ruptures_Hz": [
+            0.465758
+          ],
+          "segments": [
+            {
+              "f_debut_Hz": 0.1,
+              "f_fin_Hz": 0.465758,
+              "pente": -1.244,
+              "ecart_type": 0.0883
+            },
+            {
+              "f_debut_Hz": 0.465758,
+              "f_fin_Hz": 10.0,
+              "pente": -2.534,
+              "ecart_type": 0.0384
+            }
+          ]
+        },
+        "P∥": {
+          "plage_Hz": [
+            0.1,
+            10.0
+          ],
+          "mode": "1",
+          "nb_ruptures": 1,
+          "choix_nb_ruptures": "imposé",
+          "ruptures_Hz": [
+            1.13836
+          ],
+          "segments": [
+            {
+              "f_debut_Hz": 0.1,
+              "f_fin_Hz": 1.13836,
+              "pente": -1.785,
+              "ecart_type": 0.0717
+            },
+            {
+              "f_debut_Hz": 1.13836,
+              "f_fin_Hz": 10.0,
+              "pente": -2.548,
+              "ecart_type": 0.0821
+            }
+          ]
+        }
+      },
+      "pentes_manuelles": []
+    }
+  }
+}
